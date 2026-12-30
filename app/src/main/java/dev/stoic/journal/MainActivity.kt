@@ -127,12 +127,12 @@ class MainActivity:ComponentActivity() {
                 when(m.page){
                     Page.LOCK->Password(m,activity)
                     Page.JOURNAL->Library(m)
-                    Page.ASK->Ask()
+                    Page.ASK->m.ai?.let { AiScreen(it,m::openCitation) }
                     Page.RECORD->Recording(m)
                     Page.PLAYER->Player(m,record)
                 }
             }
-            if(m.page==Page.JOURNAL||m.page==Page.ASK) Bottom(m,record)
+            if(m.page==Page.JOURNAL || (m.page==Page.ASK && WindowInsets.ime.getBottom(androidx.compose.ui.platform.LocalDensity.current)==0)) Bottom(m,record)
         }
         if(m.preparingSpeech && m.timeline?.filtered!=true) {
             Box(Modifier.fillMaxSize().background(paper.copy(alpha=.97f)).clickable{},Alignment.Center){
@@ -342,7 +342,7 @@ class MainActivity:ComponentActivity() {
 @Composable private fun Header(label:String,m:JournalModel,controls:Boolean){
     Box(Modifier.fillMaxWidth().height(62.dp).padding(horizontal=11.dp),contentAlignment=Alignment.Center){
         if(controls)Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween) {
-            TapIcon(R.drawable.ic_back,"Back to journal"){m.home()}
+            TapIcon(R.drawable.ic_back,if(m.fromChat)"Back to chat" else "Back to journal"){m.back()}
             TapIcon(R.drawable.ic_more,"Entry options"){m.options(m.current!!)}
         }
         Text(label,fontWeight=medium)
@@ -471,34 +471,6 @@ class MainActivity:ComponentActivity() {
                     Control("Save",R.drawable.ic_check){m.requestSave()}
                 }
             }
-        }
-    }
-}
-@Composable private fun Ask(){
-    var question by remember{mutableStateOf("")}
-    var sent by remember{mutableStateOf("")}
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=25.dp),horizontalAlignment=Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth().height(75.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween){
-            Title("Ask AI",42)
-            Text("V2 PREVIEW",letterSpacing=1.6.sp,fontSize=11.sp,fontWeight=semibold,color=grey)
-        }
-        Spacer(Modifier.height(75.dp))
-        Symbol(R.drawable.ic_ai,size=42,color=red)
-        Spacer(Modifier.height(18.dp))
-        Title(sent.ifEmpty{"Ask your journal"})
-        Spacer(Modifier.height(15.dp))
-        Small(if(sent.isEmpty())"Explore your recordings with a question." else "This is a preview. Answers will link to moments in your recordings in V2.",size=14)
-        Spacer(Modifier.height(26.dp))
-        for(s in listOf("What have I said about discipline?","What kept coming up this week?")){
-            OutlinedButton({question=s;sent=""},border=BorderStroke(1.dp,outline)){Small(s,color=ink)}
-            Spacer(Modifier.height(8.dp))
-        }
-        Spacer(Modifier.height(54.dp))
-        Row(Modifier.border(1.dp,outline,CircleShape).padding(start=17.dp,end=4.dp,top=4.dp,bottom=4.dp),verticalAlignment=Alignment.CenterVertically) {
-            BasicTextField(question,{question=it.take(400)},Modifier.weight(1f),textStyle=TextStyle(color=ink,fontFamily=sans,fontSize=15.sp),
-                maxLines=3,decorationBox={inner->Box{if(question.isEmpty())Small("Ask a question…",size=15);inner()}})
-            Box(Modifier.size(42.dp).background(if(question.isBlank())grey else ink,CircleShape).clip(CircleShape)
-                .clickable(enabled=question.isNotBlank()){sent=question;question=""},Alignment.Center){Symbol(R.drawable.ic_up,"Preview question",22,paper)}
         }
     }
 }

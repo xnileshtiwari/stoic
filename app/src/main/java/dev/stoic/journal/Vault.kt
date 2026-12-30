@@ -60,6 +60,8 @@ private class PeakList(val data: ByteArray): AbstractList<Int>(), RandomAccess {
 }
 
 class Vault private constructor(val dir: File, private val key: SecretKey, private val salt: ByteArray) {
+    internal fun aiSeal(label:String, bytes:ByteArray) = encrypt(key,"stoic.ai.$label",bytes)
+    internal fun aiOpen(label:String, bytes:ByteArray) = decrypt(key,"stoic.ai.$label",bytes)
     fun wrap(cipher: Cipher): ByteArray {
         val raw = key.encoded
         return try { cipher.doFinal(raw) } finally { raw.fill(0) }

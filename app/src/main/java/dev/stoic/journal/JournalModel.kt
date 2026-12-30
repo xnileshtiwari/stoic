@@ -17,6 +17,10 @@ val speeds=listOf(.5f,.75f,1f,1.25f,1.5f,1.75f,2f)
 class JournalModel(private val app: Application): AndroidViewModel(app) {
     private val dir=app.noBackupFilesDir
     private var vault: Vault?=null
+    internal var ai by mutableStateOf<AiController?>(null)
+        private set
+    var fromChat by mutableStateOf(false)
+        private set
     var setup by mutableStateOf(!Vault.exists(dir))
     var page by mutableStateOf(Page.LOCK)
     var sheet by mutableStateOf<Sheet?>(null)
@@ -140,6 +144,7 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
             failedNames=failures
             sheet=Sheet.RESULT
         } finally {
+            if(added>0)ai?.changed(entries)
             importing="";chosen=emptyList();stopImport=false
         }
     }
@@ -181,6 +186,7 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
             result
         }
         setup=false; error=""; vault=opened; entries=records
+        ai=AiController(app,opened,records)
         current=records.find { it.id==recorder?.parentId }
         page=if(recorder==null) Page.JOURNAL else Page.RECORD
         recorder?.let { capture->
@@ -207,13 +213,14 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
     fun lock() {
         if(busy)return
         releasePlayer()
+        ai?.close();ai=null;fromChat=false
         graph=emptyList()
         cancelPrompt();failedNames=emptyList();report=""
         entries=emptyList(); current=null; vault=null; query=""; searching=false
         sheet=null; error=""; page=Page.LOCK
     }
     fun home(){
-        releasePlayer(); sheet=null; current=null; page=Page.JOURNAL
+        releasePlayer(); sheet=null; current=null; page=Page.JOURNAL;fromChat=false
     }
     fun back(){
         if(busy)return
@@ -222,6 +229,9 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
             preparingSpeech && timeline?.filtered!=true -> selectAudio(false)
             page==Page.RECORD -> {pauseRecord();sheet=Sheet.DISCARD}
             page==Page.JOURNAL && searching -> {query="";searching=false}
+            page==Page.PLAYER && fromChat -> {
+                releasePlayer();current=null;page=Page.ASK;fromChat=false
+            }
             else -> home()
         }
     }
@@ -234,7 +244,7 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
         val next=old.copy(title=title,edited=System.currentTimeMillis())
         val list=entries.map { if(it.id==old.id)next else it }
         withContext(Dispatchers.IO){ vault!!.save(list) }
-        current=next; entries=list; sheet=null
+        current=next; entries=list; ai?.changed(list); sheet=null
     }
     fun delete()=operation {
         val old=current!!
@@ -245,7 +255,7 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
             v.save(list)
             old.clips.forEach { v.file(it.id).delete(); if(it.encodedBytes>0)v.file(it.originalId).delete() }
         }
-        entries=list; home()
+        entries=list; ai?.changed(list); home()
     }
     fun startRecord(base:Entry?) {
         if(busy||background||recorder!=null||vault==null)return
@@ -319,7 +329,7 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
             v.save(records)
             next to records
         }
-        entries=list;recorder=null;graph=emptyList();searching=false;query=""
+        entries=list;ai?.changed(list);recorder=null;graph=emptyList();searching=false;query=""
         if(!relock)openEntry(entry,false,old?.duration?:0L)
     }
     private fun releasePlayer(){
@@ -331,10 +341,16 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
         manager.abandonAudioFocusRequest(audioFocus)
         timeline=null;playing=false;ready=false
     }
-    fun openEntry(entry:Entry,autoplay:Boolean=false,original:Long=0){
+    fun openCitation(hit:AiHit){
+        val entry=entries.find { it.id==hit.entryId }
+        if(entry==null){message("This recording was deleted.");return}
+        fromChat=true
+        openEntry(entry,true,hit.startMs,forceOriginal=true)
+    }
+    fun openEntry(entry:Entry,autoplay:Boolean=false,original:Long=0,forceOriginal:Boolean=false){
         releasePlayer()
         current=entry;page=Page.PLAYER;sheet=null
-        val useSpeech=speechPreferred&&entry.clips.any{it.speech.isNotEmpty()}
+        val useSpeech=!forceOriginal&&speechPreferred&&entry.clips.any{it.speech.isNotEmpty()}
         val t=Timeline(entry,useSpeech)
         timeline=t;position=t.seekOriginal(original).coerceIn(0,t.duration)
         if(autoplay)runCatching { PlaybackService.begin(app,this) }
@@ -416,7 +432,7 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
                 busy=true
                 try {
                     withContext(Dispatchers.IO){v.save(list)}
-                    entries=list
+                    entries=list;ai?.changed(list)
                     current=updated
                     if(!relock) {
                         speechPreferred=clip.speech.isNotEmpty()
@@ -521,6 +537,7 @@ class JournalModel(private val app: Application): AndroidViewModel(app) {
         playing=false;buffering=false;manager.abandonAudioFocusRequest(audioFocus)
     }
     override fun onCleared(){
+        ai?.close();ai=null
         meter?.cancel();releasePlayer()
         vault=null;entries=emptyList();current=null;sheet=null;page=Page.LOCK
         if(recorder!==RecordingService.active && !busy)recorder?.discard()

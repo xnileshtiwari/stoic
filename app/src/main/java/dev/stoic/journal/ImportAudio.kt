@@ -72,19 +72,11 @@ fun importId(input:InputStream):String {
 
 /** Downmix and integrate each output sample's time window. Fractional
  * phase carries across decoder buffers so long 44.1 kHz clips stay in sync. */
-class PcmImport(private val vault:Vault, private val id:String, private val output:FileOutputStream) {
-    var onBlock:((ByteArray,List<Int>)->Unit)?=null
-    private val block=ByteArray(BLOCK)
-    private var tail=0
-    private var blocks=0L
+internal class Mono16 {
     private var phase=0
     private var weighted=0.0
     private var rate=0
-    private var peak=0
-    private val peaks=mutableListOf<Int>()
-    var samples=0L
-        private set
-    fun accept(buffer:ByteBuffer, hz:Int, channels:Int, encoding:Int) {
+    inline fun accept(buffer:ByteBuffer, hz:Int, channels:Int, encoding:Int, put:(Int)->Unit) {
         require(hz in 4000..384000 && channels in 1..16 && (rate==0||rate==hz))
         rate=hz
         val width=when(encoding){
@@ -111,19 +103,36 @@ class PcmImport(private val vault:Vault, private val id:String, private val outp
                 remaining-=n
                 if(phase==hz) {
                     val v=(weighted/(hz*channels)).roundToInt().coerceIn(-32768,32767)
-                    block[tail++]=v.toByte()
-                    block[tail++]=(v shr 8).toByte()
-                    peak=maxOf(peak,abs(v))
-                    samples++
-                    if(samples%1600==0L){peaks.add((peak/128).coerceAtMost(255));peak=0}
-                    if(tail==BLOCK) {
-                        vault.append(output,id,blocks++,block)
-                        onBlock?.invoke(block,peaks)
-                        tail=0
-                    }
+                    put(v)
                     phase=0
                     weighted=0.0
                 }
+            }
+        }
+    }
+}
+
+class PcmImport(private val vault:Vault, private val id:String, private val output:FileOutputStream) {
+    var onBlock:((ByteArray,List<Int>)->Unit)?=null
+    private val block=ByteArray(BLOCK)
+    private var tail=0
+    private var blocks=0L
+    private var peak=0
+    private val peaks=mutableListOf<Int>()
+    var samples=0L
+        private set
+    private val converter=Mono16()
+    fun accept(buffer:ByteBuffer, hz:Int, channels:Int, encoding:Int) {
+        converter.accept(buffer,hz,channels,encoding) { v ->
+            block[tail++]=v.toByte()
+            block[tail++]=(v shr 8).toByte()
+            peak=maxOf(peak,abs(v))
+            samples++
+            if(samples%1600==0L){peaks.add((peak/128).coerceAtMost(255));peak=0}
+            if(tail==BLOCK) {
+                vault.append(output,id,blocks++,block)
+                onBlock?.invoke(block,peaks)
+                tail=0
             }
         }
     }
@@ -142,8 +151,14 @@ class PcmImport(private val vault:Vault, private val id:String, private val outp
 
 private fun MediaFormat.intOr(key:String,default:Int)=if(containsKey(key))getInteger(key) else default
 
-private fun decodeAudio(extractor:MediaExtractor,pcm:PcmImport?,checkActive:()->Unit,
-                        preview:PeakWindow?=null) {
+internal interface DecoderWindow {
+    val startMs: Long
+    val done: Boolean
+    fun add(buffer:ByteBuffer,fmt:MediaFormat,pts:Long)
+}
+
+internal fun decodeAudio(extractor:MediaExtractor,pcm:PcmImport?,checkActive:()->Unit,
+                        preview:DecoderWindow?=null) {
     val track=(0 until extractor.trackCount).first { extractor.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/")==true }
     extractor.selectTrack(track)
     val input=extractor.getTrackFormat(track)
@@ -164,7 +179,7 @@ private fun decodeAudio(extractor:MediaExtractor,pcm:PcmImport?,checkActive:()->
             val n=extractor.readSampleData(buf,0)
             if(n<0)break
             buf.position(0);buf.limit(n);push(buf,input,extractor.sampleTime)
-            if(!extractor.advance())break
+            if(preview?.done==true || !extractor.advance())break
         }
     } else {
         val codec=MediaCodec.createDecoderByType(mime)
@@ -344,11 +359,11 @@ fun streamOriginal(vault:Vault,clip:Clip,model:()->ByteArray,checkActive:()->Uni
 
 // Preview small sections of an imported recording without running the model or
 // writing PCM to storage. Decoded timestamps anchor each bar after a random seek.
-internal class PeakWindow(val startMs:Long,val lengthMs:Long) {
+internal class PeakWindow(override val startMs:Long,val lengthMs:Long) : DecoderWindow {
     val peaks=IntArray((lengthMs/100).toInt())
-    var done=false
+    override var done=false
         private set
-    fun add(buffer:ByteBuffer,fmt:MediaFormat,pts:Long) {
+    override fun add(buffer:ByteBuffer,fmt:MediaFormat,pts:Long) {
         val rate=fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         val channels=fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
         val encoding=fmt.intOr(MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT)
