@@ -1,0 +1,1 @@
+{ global: Java_dev_stoic_journal_NativeUnlock_derive; local: *; };

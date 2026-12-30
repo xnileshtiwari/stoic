@@ -1,0 +1,19 @@
+[package]
+name = "stoic-unlock"
+version = "1.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+pbkdf2 = { version = "=0.12.2", default-features = false, features = ["hmac"] }
+sha2 = { version = "=0.10.9", features = ["asm"], default-features = false }
+jni-sys = "=0.4.1"
+
+[profile.release]
+opt-level = 3
+codegen-units = 1
+lto = true
+panic = "abort"
